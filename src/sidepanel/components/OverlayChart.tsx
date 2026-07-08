@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import { useComparisonStore } from '../store/comparisonStore';
 import { useSettingsStore } from '../store/settingsStore';
-import { METRIC_KEY_MAP } from '../../parser/selectors';
+import { useTimelineEventStore } from '../store/timelineEventStore';
+import { CANONICAL_METRICS } from '../../parser/selectors';
+import { getCompanyKey } from '../../events/companyKey';
+import { deriveRedFlagEvents } from '../../events/redFlags';
+import type { CompanyEvent } from '../../events/types';
+import { EventTimeline } from './EventTimeline';
 
 function parsePeriod(p: string): number {
   if (p === 'TTM') return Infinity;
@@ -46,84 +51,139 @@ interface HoverTooltipInfo {
   }[];
 }
 
+interface EventTooltipInfo {
+  x: number;
+  y: number;
+  event: CompanyEvent;
+}
+
 const COMPANY_A_COLORS = ['#10b981', '#34d399', '#059669', '#a7f3d0'];
 const COMPANY_B_COLORS = ['#3b82f6', '#60a5fa', '#2563eb', '#bfdbfe'];
+
+const EVENT_COLORS: Record<CompanyEvent['importance'], string> = {
+  low: '#a1a1aa',
+  medium: '#f59e0b',
+  high: '#fb7185',
+};
 
 export function OverlayChart() {
   const { companyA, companyB, normalizeMode, dateRange, hoveredPeriodIndex, setHoveredPeriodIndex } = useComparisonStore();
   const { periodType } = useSettingsStore();
+  const {
+    events: storedEvents,
+    isRefreshing,
+    error: timelineError,
+    loadEventsForCompanyKeys,
+    refreshAnnouncements,
+    clearLoadedEvents,
+  } = useTimelineEventStore();
 
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [activeMetrics, setActiveMetrics] = useState<string[]>(['sales', 'net_profit']);
   const [tooltip, setTooltip] = useState<HoverTooltipInfo | null>(null);
+  const [eventTooltip, setEventTooltip] = useState<EventTooltipInfo | null>(null);
 
   const compA = companyA ? (periodType === 'quarterly' ? companyA.quarterly : companyA.annual) : null;
   const compB = companyB ? (periodType === 'quarterly' ? companyB.quarterly : companyB.annual) : null;
 
-  if (!compA) {
-    return (
-      <div className="text-center py-12 text-zinc-500">
-        <p className="text-sm">Select at least Company A to view charts.</p>
-      </div>
-    );
-  }
+  useEffect(() => {
+    const keys = [
+      compA ? getCompanyKey(compA) : '',
+      compB ? getCompanyKey(compB) : '',
+    ].filter(Boolean);
 
-  // Construct series list
-  const seriesList: MetricSeries[] = [];
+    if (keys.length === 0) {
+      clearLoadedEvents();
+      return;
+    }
 
-  const buildSeries = (idPrefix: 'A' | 'B', companyName: string, financials: any, colorPalette: string[]) => {
-    if (!financials) return;
-    financials.metrics.forEach((metric: any) => {
-      const metricIndex = activeMetrics.indexOf(metric.key);
-      if (metricIndex === -1) return; // not active
+    loadEventsForCompanyKeys(keys);
+  }, [clearLoadedEvents, compA, compB, loadEventsForCompanyKeys]);
 
-      const points: SeriesPoint[] = [];
-      financials.periods.forEach((period: string, idx: number) => {
-        const val = metric.values[idx];
-        if (val !== null) {
-          points.push({
-            period,
-            value: val,
-            normalizedValue: 100,
+  const seriesList = useMemo<MetricSeries[]>(() => {
+    const nextSeries: MetricSeries[] = [];
+
+    const buildSeries = (
+      idPrefix: 'A' | 'B',
+      companyName: string,
+      financials: typeof compA,
+      colorPalette: string[]
+    ) => {
+      if (!financials) return;
+
+      financials.metrics.forEach((metric) => {
+        const metricIndex = activeMetrics.indexOf(metric.key);
+        if (metricIndex === -1) return;
+
+        const points: SeriesPoint[] = [];
+        financials.periods.forEach((period, idx) => {
+          const val = metric.values[idx];
+          if (val !== null) {
+            points.push({
+              period,
+              value: val,
+              normalizedValue: 100,
+            });
+          }
+        });
+
+        let filteredPoints = points;
+        if (dateRange && dateRange.length === 2) {
+          const [start, end] = dateRange;
+          const startVal = parsePeriod(start);
+          const endVal = parsePeriod(end);
+          filteredPoints = points.filter((p) => {
+            const t = parsePeriod(p.period);
+            return t >= startVal && t <= endVal;
           });
         }
-      });
 
-      // Filter by date scrubber range
-      let filteredPoints = points;
-      if (dateRange && dateRange.length === 2) {
-        const [start, end] = dateRange;
-        const startVal = parsePeriod(start);
-        const endVal = parsePeriod(end);
-        filteredPoints = points.filter(p => {
-          const t = parsePeriod(p.period);
-          return t >= startVal && t <= endVal;
+        if (filteredPoints.length > 0) {
+          const baseValue = filteredPoints[0].value || 1;
+          filteredPoints.forEach((p) => {
+            p.normalizedValue = baseValue !== 0 ? (p.value / baseValue) * 100 : 100;
+          });
+        }
+
+        nextSeries.push({
+          id: `${idPrefix}-${metric.key}`,
+          companyName,
+          metricLabel: metric.label,
+          color: colorPalette[metricIndex % colorPalette.length],
+          points: filteredPoints.sort((a, b) => parsePeriod(a.period) - parsePeriod(b.period)),
+          unit: metric.unit,
         });
-      }
-
-      // Calculate normalization values
-      if (filteredPoints.length > 0) {
-        const baseValue = filteredPoints[0].value || 1;
-        filteredPoints.forEach(p => {
-          p.normalizedValue = baseValue !== 0 ? (p.value / baseValue) * 100 : 100;
-        });
-      }
-
-      seriesList.push({
-        id: `${idPrefix}-${metric.key}`,
-        companyName,
-        metricLabel: metric.label,
-        color: colorPalette[metricIndex % colorPalette.length],
-        points: filteredPoints.sort((a, b) => parsePeriod(a.period) - parsePeriod(b.period)),
-        unit: metric.unit,
       });
+    };
+
+    buildSeries('A', companyA?.quarterly.companyName || '', compA, COMPANY_A_COLORS);
+    buildSeries('B', companyB?.quarterly.companyName || '', compB, COMPANY_B_COLORS);
+
+    return nextSeries;
+  }, [activeMetrics, compA, compB, companyA?.quarterly.companyName, companyB?.quarterly.companyName, dateRange]);
+
+  const timelineEvents = useMemo(() => {
+    const allEvents = [
+      ...(compA ? deriveRedFlagEvents(compA) : []),
+      ...(compB ? deriveRedFlagEvents(compB) : []),
+      ...storedEvents,
+    ];
+    const uniqueEvents = Array.from(new Map(allEvents.map((event) => [event.id, event])).values());
+
+    if (!dateRange) return uniqueEvents;
+
+    const [start, end] = dateRange;
+    const startVal = parsePeriod(start);
+    const endVal = parsePeriod(end);
+
+    return uniqueEvents.filter((event) => {
+      if (!event.period) return true;
+      const periodVal = parsePeriod(event.period);
+      return periodVal >= startVal && periodVal <= endVal;
     });
-  };
-
-  buildSeries('A', companyA?.quarterly.companyName || '', compA, COMPANY_A_COLORS);
-  buildSeries('B', companyB?.quarterly.companyName || '', compB, COMPANY_B_COLORS);
+  }, [compA, compB, dateRange, storedEvents]);
 
   // Render SVG D3 chart
   useEffect(() => {
@@ -384,7 +444,36 @@ export function OverlayChart() {
       setHoveredPeriodIndex(null);
     });
 
-  }, [seriesList.length, normalizeMode, dateRange, hoveredPeriodIndex]);
+    const markerEvents = timelineEvents.filter((event) => event.period && xScale(event.period));
+    const periodEventCounts = new Map<string, number>();
+
+    svg.selectAll('.timeline-event-marker')
+      .data(markerEvents)
+      .enter()
+      .append('circle')
+      .attr('class', 'timeline-event-marker')
+      .attr('cx', (event) => xScale(event.period!)!)
+      .attr('cy', (event) => {
+        const currentCount = periodEventCounts.get(event.period!) ?? 0;
+        periodEventCounts.set(event.period!, currentCount + 1);
+        return margin.top - 10 + currentCount * 8;
+      })
+      .attr('r', 4)
+      .attr('fill', (event) => EVENT_COLORS[event.importance])
+      .attr('stroke', '#09090b')
+      .attr('stroke-width', 1.5)
+      .style('cursor', 'pointer')
+      .on('mouseenter', (_event, chartEvent) => {
+        const x = xScale(chartEvent.period!) ?? margin.left;
+        setEventTooltip({
+          x: x + 10,
+          y: margin.top + 2,
+          event: chartEvent,
+        });
+      })
+      .on('mouseleave', () => setEventTooltip(null));
+
+  }, [seriesList, normalizeMode, hoveredPeriodIndex, setHoveredPeriodIndex, timelineEvents]);
 
   const toggleMetric = (key: string) => {
     setActiveMetrics(prev =>
@@ -392,7 +481,20 @@ export function OverlayChart() {
     );
   };
 
-  const metricKeys = Object.values(METRIC_KEY_MAP).map(m => m.key);
+  const metricKeys = CANONICAL_METRICS.map(m => m.key);
+
+  const handleRefreshTimeline = () => {
+    const financialsList = [compA, compB].filter((item): item is NonNullable<typeof compA> => item !== null);
+    refreshAnnouncements(financialsList);
+  };
+
+  if (!compA) {
+    return (
+      <div className="text-center py-12 text-zinc-500">
+        <p className="text-sm">Select at least Company A to view charts.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-zinc-900/40 p-4 rounded-xl border border-zinc-800/80 flex flex-col gap-4 relative" ref={containerRef}>
@@ -425,7 +527,37 @@ export function OverlayChart() {
             </div>
           </div>
         )}
+
+        {eventTooltip && (
+          <div
+            className="absolute z-40 w-[220px] rounded-lg border border-zinc-800 bg-zinc-900/95 p-2.5 text-[11px] shadow-xl pointer-events-none"
+            style={{ left: `${eventTooltip.x}px`, top: `${eventTooltip.y}px` }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] text-zinc-500">
+                {eventTooltip.event.period || eventTooltip.event.date.slice(0, 10)}
+              </span>
+              <span className="rounded-full border border-rose-800/60 bg-rose-950/30 px-1.5 py-0.5 text-[9px] font-bold uppercase text-rose-300">
+                {eventTooltip.event.importance}
+              </span>
+            </div>
+            <p className="mt-1 font-semibold text-zinc-100">{eventTooltip.event.title}</p>
+            {eventTooltip.event.summary && (
+              <p className="mt-1 leading-relaxed text-zinc-400">{eventTooltip.event.summary}</p>
+            )}
+            <p className="mt-1.5 text-[10px] font-medium uppercase tracking-wide text-zinc-600">
+              {eventTooltip.event.companyName}
+            </p>
+          </div>
+        )}
       </div>
+
+      <EventTimeline
+        events={timelineEvents}
+        isRefreshing={isRefreshing}
+        error={timelineError}
+        onRefresh={handleRefreshTimeline}
+      />
 
       {/* Unified Metric Selection Controls */}
       <div className="border-t border-zinc-800 pt-3">

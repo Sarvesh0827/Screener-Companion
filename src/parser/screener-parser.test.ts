@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseScreenerPage } from './screener-parser';
+import { parseScreenerPageSafely } from './safe-parse';
 
 describe('Screener Parser Tests', () => {
   it('should parse Dixon Quarters data correctly', () => {
@@ -51,5 +52,64 @@ describe('Screener Parser Tests', () => {
     const netProfit = data.metrics.find(m => m.key === 'net_profit');
     expect(netProfit).toBeDefined();
     expect(netProfit?.values.length).toBe(data.periods.length);
+  });
+
+  it('should normalize bank style revenue and financing rows', () => {
+    const html = `
+      <main>
+        <h1 class="h2">Capital Small Finance Bank Ltd</h1>
+        <div class="company-links"><a>NSE: CAPITALSFB</a><a>BSE: 544120</a></div>
+        <section id="quarters">
+          <table class="data-table">
+            <thead><tr><th></th><th>Mar 2024</th><th>Jun 2024</th></tr></thead>
+            <tbody>
+              <tr><td>Revenue +</td><td>310</td><td>325</td></tr>
+              <tr><td>Financing Profit</td><td>74</td><td>82</td></tr>
+              <tr><td>Financing Margin %</td><td>24</td><td>25</td></tr>
+              <tr><td>Net Profit +</td><td>32</td><td>35</td></tr>
+            </tbody>
+          </table>
+        </section>
+        <section id="profit-loss">
+          <table class="data-table">
+            <thead><tr><th></th><th>Mar 2024</th><th>Mar 2025</th></tr></thead>
+            <tbody>
+              <tr><td>Revenue +</td><td>1200</td><td>1350</td></tr>
+              <tr><td>Financing Profit</td><td>280</td><td>315</td></tr>
+              <tr><td>Financing Margin %</td><td>23</td><td>23</td></tr>
+              <tr><td>Net Profit +</td><td>120</td><td>146</td></tr>
+            </tbody>
+          </table>
+        </section>
+      </main>
+    `;
+    const dom = new JSDOM(html);
+    const data = parseScreenerPage(dom.window.document, 'https://www.screener.in/company/CAPITALSFB/', 'quarterly');
+
+    expect(data.nseSymbol).toBe('CAPITALSFB');
+    expect(data.metrics.find(m => m.key === 'sales')?.label).toBe('Revenue');
+    expect(data.metrics.find(m => m.key === 'operating_profit')?.label).toBe('Financing Profit');
+    expect(data.metrics.find(m => m.key === 'opm_percent')?.label).toBe('Financing Margin %');
+  });
+
+  it('should keep importing a page when one financial section is unavailable', () => {
+    const html = `
+      <main>
+        <h1>Quarterly Only Ltd</h1>
+        <section id="quarters">
+          <table class="data-table">
+            <thead><tr><th></th><th>Mar 2024</th></tr></thead>
+            <tbody><tr><td>Sales</td><td>100</td></tr></tbody>
+          </table>
+        </section>
+      </main>
+    `;
+    const dom = new JSDOM(html);
+    const data = parseScreenerPageSafely(dom.window.document, 'https://www.screener.in/company/QONLY/');
+
+    expect(data.quarterly.metrics.find(m => m.key === 'sales')?.values).toEqual([100]);
+    expect(data.annual.periodType).toBe('annual');
+    expect(data.annual.metrics).toEqual([]);
+    expect(data.warnings.some(warning => warning.includes('annual parse skipped'))).toBe(true);
   });
 });

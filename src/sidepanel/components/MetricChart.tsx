@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createChart, ColorType, LineSeries } from 'lightweight-charts';
 import { useComparisonStore } from '../store/comparisonStore';
 import { useSettingsStore } from '../store/settingsStore';
-import { METRIC_KEY_MAP } from '../../parser/selectors';
+import { CANONICAL_METRICS } from '../../parser/selectors';
 
 function periodToDateString(p: string): string {
   const parts = p.split(' ');
@@ -123,7 +123,7 @@ export function MetricChart() {
           onChange={(e) => setSelectedMetric(e.target.value)}
           className="bg-gray-800 border border-gray-700 rounded px-2.5 py-1 text-xs text-white"
         >
-          {Object.values(METRIC_KEY_MAP).map(m => (
+          {CANONICAL_METRICS.map(m => (
             <option key={m.key} value={m.key}>{m.key.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</option>
           ))}
         </select>

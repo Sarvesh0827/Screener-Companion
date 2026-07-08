@@ -3,7 +3,7 @@ import { useComparisonStore } from '../store/comparisonStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { computeYoYGrowth, computeQoQGrowth } from '../utils/metrics';
 import { Sparkline } from './Sparkline';
-import { METRIC_KEY_MAP } from '../../parser/selectors';
+import { CANONICAL_METRICS } from '../../parser/selectors';
 
 function parsePeriod(p: string): number {
   if (p === 'TTM') return Infinity;
@@ -96,7 +96,7 @@ export function ComparisonTable() {
     };
   };
 
-  const metricKeys = Object.values(METRIC_KEY_MAP).map(m => m.key);
+  const metricKeys = CANONICAL_METRICS.map(m => m.key);
 
   return (
     <div className="flex flex-col gap-4">

@@ -7,15 +7,26 @@ import { MetricChart } from './components/MetricChart';
 import { OverlayChart } from './components/OverlayChart';
 import { WaterfallChart } from './components/WaterfallChart';
 import { SmallMultiplesGrid } from './components/SmallMultiplesGrid';
+import { OwnershipTrends } from './components/OwnershipTrends';
+import { DealsFeed } from './components/DealsFeed';
+import { TranscriptSearch } from './components/TranscriptSearch';
+import { GuidanceTracker } from './components/GuidanceTracker';
+import { SegmentRevenue } from './components/SegmentRevenue';
+import { NewsFeed } from './components/NewsFeed';
 import { RangeScrubber } from './components/RangeScrubber';
 import { ScoringFormulaBuilder } from './components/ScoringFormulaBuilder';
 import { ExportButton } from './components/ExportButton';
+import { ResearchImportPanel } from './components/ResearchImportPanel';
 import { EXTENSION_VERSION, GITHUB_URL } from '../shared/constants';
-import { parseScreenerPage } from '../parser/screener-parser';
+import { parseScreenerPageSafely } from '../parser/safe-parse';
 import { exportChartToPNG } from './utils/export';
+import { parseScreenerShareholdingFromDocument } from '../events/sources/screenerShareholding';
+import { useOwnershipStore } from './store/ownershipStore';
+import { parseScreenerTranscriptLinksFromDocument } from '../events/sources/screenerTranscripts';
+import { useTranscriptStore } from './store/transcriptStore';
 
 type TabId = 'compare' | 'charts' | 'scoring' | 'settings';
-type ChartMode = 'single' | 'overlay' | 'waterfall' | 'grid';
+type ChartMode = 'single' | 'overlay' | 'waterfall' | 'grid' | 'ownership' | 'deals' | 'transcripts' | 'guidance' | 'segments' | 'news';
 
 const TAB_LABELS: { id: TabId; label: string; icon: string }[] = [
   { id: 'compare', label: 'Compare', icon: '⊞' },
@@ -213,6 +224,11 @@ function SettingsTab() {
         <h3 className="text-sm font-bold text-zinc-200 mb-3">Share Workspace</h3>
         <ExportButton />
       </div>
+
+      <div>
+        <h3 className="text-sm font-bold text-zinc-200 mb-3">Research Import</h3>
+        <ResearchImportPanel />
+      </div>
     </div>
   );
 }
@@ -226,6 +242,12 @@ function ChartsTab() {
     { id: 'overlay', label: 'Overlay' },
     { id: 'waterfall', label: 'P&L Bridge' },
     { id: 'grid', label: 'Grid' },
+    { id: 'ownership', label: 'Ownership' },
+    { id: 'deals', label: 'Deals' },
+    { id: 'transcripts', label: 'Transcripts' },
+    { id: 'guidance', label: 'Guidance' },
+    { id: 'segments', label: 'Segments' },
+    { id: 'news', label: 'News' },
   ];
 
   const handleExportPNG = async () => {
@@ -279,6 +301,12 @@ function ChartsTab() {
         {chartMode === 'overlay' && <OverlayChart />}
         {chartMode === 'waterfall' && <WaterfallChart />}
         {chartMode === 'grid' && <SmallMultiplesGrid />}
+        {chartMode === 'ownership' && <OwnershipTrends />}
+        {chartMode === 'deals' && <DealsFeed />}
+        {chartMode === 'transcripts' && <TranscriptSearch />}
+        {chartMode === 'guidance' && <GuidanceTracker />}
+        {chartMode === 'segments' && <SegmentRevenue />}
+        {chartMode === 'news' && <NewsFeed />}
       </div>
     </div>
   );
@@ -357,6 +385,8 @@ export default function App({ onClose }: { onClose?: () => void }) {
   const [activeTab, setActiveTab] = useState<TabId>('compare');
   const [isWide, setIsWide] = useState(window.innerWidth > 960);
   const { companyA, loadFromDB, importCompany } = useComparisonStore();
+  const { importShareholdingPoints } = useOwnershipStore();
+  const { importTranscriptDocumentsForCompanyKeys } = useTranscriptStore();
   const { loadSettings } = useSettingsStore();
 
   useEffect(() => {
@@ -389,9 +419,19 @@ export default function App({ onClose }: { onClose?: () => void }) {
       try {
         const url = window.location.href;
         if (url.includes('screener.in/company/')) {
-          const quarterly = parseScreenerPage(document, url, 'quarterly');
-          const annual = parseScreenerPage(document, url, 'annual');
+          const { quarterly, annual, warnings } = parseScreenerPageSafely(document, url);
+          if (warnings.length > 0) {
+            console.warn('[Screener Companion] Page parse completed with warnings:', warnings);
+          }
           importCompany(quarterly, annual);
+          const shareholdingPoints = parseScreenerShareholdingFromDocument(document, quarterly);
+          if (shareholdingPoints.length > 0) {
+            importShareholdingPoints(shareholdingPoints);
+          }
+          const transcriptDocuments = parseScreenerTranscriptLinksFromDocument(document, quarterly);
+          if (transcriptDocuments.length > 0) {
+            importTranscriptDocumentsForCompanyKeys(transcriptDocuments, [transcriptDocuments[0].companyKey]);
+          }
         }
       } catch (err) {
         console.warn('[Screener Companion] Direct page parse on mount skipped:', err);

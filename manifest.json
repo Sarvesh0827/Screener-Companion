@@ -4,7 +4,13 @@
   "version": "0.1.0",
   "description": "Interactive charts and multi-company comparison for screener.in — fully local, open source, no login.",
   "permissions": ["storage"],
-  "host_permissions": ["https://www.screener.in/*"],
+  "host_permissions": [
+    "https://www.screener.in/*",
+    "https://www.nseindia.com/*",
+    "https://api.bseindia.com/*",
+    "https://www.bseindia.com/*",
+    "https://www.bhel.com/*"
+  ],
   "background": {
     "service_worker": "src/background/service-worker.ts",
     "type": "module"

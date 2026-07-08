@@ -1,0 +1,162 @@
+import { useState } from 'react';
+import { getCompanyKey } from '../../events/companyKey';
+import { materializeResearchImportPayload, parseResearchImportPayload, type CompanyResearchImportPayload } from '../../events/importPayload';
+import { derivePledgeEvents } from '../../events/ownership';
+import type { CompanyFinancials } from '../../parser/types';
+import { useComparisonStore } from '../store/comparisonStore';
+import { useDealsStore } from '../store/dealsStore';
+import { useOwnershipStore } from '../store/ownershipStore';
+import { useSegmentStore } from '../store/segmentStore';
+import { useTimelineEventStore } from '../store/timelineEventStore';
+import { useTranscriptStore } from '../store/transcriptStore';
+
+function findFinancialsForPayload(companyKey: string, financialsList: CompanyFinancials[]) {
+  return financialsList.find((financials) => getCompanyKey(financials) === companyKey);
+}
+
+function summarizePayload(payload: CompanyResearchImportPayload) {
+  return [
+    `${payload.news?.length ?? 0} news`,
+    `${payload.shareholding?.length ?? 0} shareholding`,
+    `${payload.pledge?.length ?? 0} pledge`,
+    `${payload.deals?.length ?? 0} deals`,
+    `${payload.documents?.length ?? 0} docs`,
+    `${payload.transcripts?.length ?? 0} transcripts`,
+    `${payload.segments?.length ?? 0} segments`,
+  ].join(' · ');
+}
+
+export function ResearchImportPanel() {
+  const { savedCompanies } = useComparisonStore();
+  const { importEvents } = useTimelineEventStore();
+  const { importShareholdingPoints, importPledgePoints } = useOwnershipStore();
+  const { importDeals } = useDealsStore();
+  const { importTranscriptDocuments } = useTranscriptStore();
+  const { importSegmentPoints } = useSegmentStore();
+
+  const [payloadText, setPayloadText] = useState('');
+  const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [message, setMessage] = useState('');
+  const parsedPayload = parseResearchImportPayload(payloadText);
+
+  const handleFileImport = async (file: File | undefined) => {
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      setPayloadText(text);
+      setStatus('idle');
+      setMessage(`Loaded ${file.name}`);
+    } catch (err) {
+      setStatus('error');
+      setMessage(err instanceof Error ? err.message : 'Failed to read selected file.');
+    }
+  };
+
+  const handleImport = async () => {
+    setStatus('idle');
+    setMessage('');
+
+    const payload = parseResearchImportPayload(payloadText);
+    if (!payload) {
+      setStatus('error');
+      setMessage('Invalid research import JSON.');
+      return;
+    }
+
+    const financialsList = savedCompanies.map((company) => company.quarterly);
+    const matchedFinancials = findFinancialsForPayload(payload.companyKey, financialsList);
+    const materialized = materializeResearchImportPayload(payload, matchedFinancials);
+
+    try {
+      const pledgeEvents = matchedFinancials
+        ? derivePledgeEvents({
+            companyKey: getCompanyKey(matchedFinancials),
+            companyName: matchedFinancials.companyName,
+            nseSymbol: matchedFinancials.nseSymbol,
+            bseCode: matchedFinancials.bseCode,
+            screenerUrl: matchedFinancials.screenerUrl,
+          }, materialized.pledgePoints.filter((point) => point.companyKey === payload.companyKey))
+        : [];
+
+      await Promise.all([
+        materialized.newsEvents.length > 0 || materialized.documentEvents.length > 0 || pledgeEvents.length > 0
+          ? importEvents([...materialized.newsEvents, ...materialized.documentEvents, ...pledgeEvents])
+          : Promise.resolve(),
+        materialized.shareholdingPoints.length > 0
+          ? importShareholdingPoints(materialized.shareholdingPoints)
+          : Promise.resolve(),
+        materialized.pledgePoints.length > 0
+          ? importPledgePoints(materialized.pledgePoints)
+          : Promise.resolve(),
+        materialized.deals.length > 0
+          ? importDeals(materialized.deals)
+          : Promise.resolve(),
+        materialized.transcriptDocuments.length > 0
+          ? importTranscriptDocuments(materialized.transcriptDocuments)
+          : Promise.resolve(),
+        materialized.segmentPoints.length > 0
+          ? importSegmentPoints(materialized.segmentPoints)
+          : Promise.resolve(),
+      ]);
+
+      setPayloadText('');
+      setStatus('success');
+      setMessage(`Imported ${summarizePayload(payload)}`);
+    } catch (err) {
+      setStatus('error');
+      setMessage(err instanceof Error ? err.message : 'Failed to import research payload.');
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-zinc-800 bg-zinc-900/30 p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <div>
+          <h4 className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Import Research Payload</h4>
+          <p className="mt-0.5 text-[10px] font-medium text-zinc-600">Use JSON generated by local or Bright Data-backed ingestion.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-bold text-zinc-300 transition-colors hover:bg-zinc-800">
+            File
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(event) => handleFileImport(event.target.files?.[0])}
+            />
+          </label>
+          <button
+            onClick={handleImport}
+            disabled={!parsedPayload}
+            className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Import
+          </button>
+        </div>
+      </div>
+      <textarea
+        value={payloadText}
+        onChange={(event) => {
+          setPayloadText(event.target.value);
+          setStatus('idle');
+          setMessage('');
+        }}
+        placeholder='Paste {"version":1,"companyKey":"DIXON",...}'
+        className="h-24 w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-[10px] font-mono text-zinc-300 placeholder-zinc-700 outline-none focus:border-emerald-800"
+      />
+      {parsedPayload && (
+        <div className="mt-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-2 py-1.5">
+          <p className="text-[10px] font-semibold text-zinc-500">
+            {parsedPayload.companyKey} · {summarizePayload(parsedPayload)}
+          </p>
+        </div>
+      )}
+      {message && (
+        <p className={`mt-2 text-[10px] font-semibold ${status === 'error' ? 'text-rose-400' : 'text-emerald-400'}`}>
+          {message}
+        </p>
+      )}
+    </div>
+  );
+}

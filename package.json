@@ -7,6 +7,11 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test": "vitest run",
+    "brightdata:smoke": "node scripts/brightdata-smoke.mjs",
+    "research:ingest": "node scripts/research-ingest.mjs",
+    "research:extract-transcripts": "node scripts/extract-transcripts.mjs",
+    "research:payload": "node scripts/research-payload.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -16,6 +21,7 @@
     "idb": "^8.0.3",
     "lightweight-charts": "^5.2.0",
     "lucide-react": "^1.23.0",
+    "pdfjs-dist": "^6.1.200",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "zustand": "^5.0.14"
